@@ -54,6 +54,18 @@ test('SEPA direct debit: the account of the buyer in the note is not a payee', (
   const xml = cii([]).replace('</ram:InvoiceCurrencyCode>', `</ram:InvoiceCurrencyCode><ram:SpecifiedTradeSettlementPaymentMeans><ram:TypeCode>59</ram:TypeCode><ram:PayerPartyDebtorFinancialAccount><ram:IBANID>${NEW_DE}</ram:IBANID></ram:PayerPartyDebtorFinancialAccount></ram:SpecifiedTradeSettlementPaymentMeans><ram:SpecifiedTradePaymentTerms><ram:Description>Abbuchung von ${NEW_DE}</ram:Description></ram:SpecifiedTradePaymentTerms>`);
   assert.equal(check(xml).status, 'ok');
 });
+const withLocal = (ibans, id) => cii(ibans).replace('</ram:PayeePartyCreditorFinancialAccount>', `<ram:ProprietaryID>${id}</ram:ProprietaryID></ram:PayeePartyCreditorFinancialAccount>`);
+const localOnly = id => cii([KNOWN]).replace(`<ram:IBANID>${KNOWN}</ram:IBANID>`, `<ram:ProprietaryID>${id}</ram:ProprietaryID>`);
+test('CII: an account number that is not an IBAN is compared too', () => {
+  for (const xml of [localOnly('9988776655'), withLocal([KNOWN], '9988776655')]) {
+    const r = check(xml);
+    assert.equal(r.status, 'check');
+    assert.match(approvalRequest(r).text, /Konto \(keine IBAN\): 9988776655/);
+  }
+  assert.equal(check(localOnly('9988776655'), past('ACCT:9988776655')).status, 'ok');
+  assert.equal(check(localOnly(NEW)).status, 'check');
+});
+test('CII: the old account number inside a known IBAN is no alarm', () => assert.equal(check(withLocal([KNOWN], '532013000')).status, 'ok'));
 test('a VAT ID in the note is not mistaken for an IBAN', () => {
   assert.equal(row(ubl({ note: 'USt-IdNr. DE123456789 Amtsgericht Freiburg HRB 12345678901234567890' })).iban, KNOWN);
 });
@@ -113,9 +125,24 @@ test('CSV: supplier text cannot start a formula', () => {
   const out = new Function('$input', '$now', code)({ all: () => rows }, day('2026-12'))[0].json;
   assert.equal(out.sellerName, "'=1+1"); assert.equal(out.invoiceNumber, "'@x"); assert.equal(out.grossAmount, '-5,00');
 });
+test('PDF with two different invoices goes to a person, one or two identical ones do not', async () => {
+  const code = n => incoming.nodes.find(x => x.name === n).parameters.jsCode;
+  const Async = Object.getPrototypeOf(async () => {}).constructor;
+  const pdf = xmls => Buffer.concat([Buffer.from('%PDF-1.7\n'), ...xmls.flatMap(x => [Buffer.from('1 0 obj\n<< /Type /EmbeddedFile >>\nstream\n'), Buffer.from(x), Buffer.from('\nendstream\nendobj\n')])]);
+  const a = ubl({}), b = ubl({ ibans: [NEW] });
+  for (const [xmls, status] of [[[a], 'ok'], [[a, a], 'ok'], [[a, b], 'check']]) {
+    const input = [{ json: { fileName: 'r.pdf' }, binary: { data: { mimeType: 'application/pdf' } } }];
+    const found = await new Async('$input', code('Find e-invoice XML')).call({ helpers: { getBinaryDataBuffer: async () => pdf(xmls) } }, { all: () => input });
+    const out = new Function('$input', '$now', '$', code('Parse & check'))({ all: () => found }, { toFormat: () => '2026-12-22' }, () => ({ first: () => ({ json: { invoiceViewLanguage: 'en' } }) }));
+    assert.equal(out[0].json.status, status);
+  }
+});
 test('the workflow file contains exactly the tested code', () => {
-  const src = f => fs.readFileSync(path.join(root, flat ? 'js' : 'incoming/js', f), 'utf8').replace(/^if \(typeof module.*$/gm, '').trim();
-  const node = n => incoming.nodes.find(x => x.name === n).parameters.jsCode;
-  for (const [n, f] of [['Split attachments', 'attachments.js'], ['Find e-invoice XML', 'extract_xml.js'], ['Parse & check', 'parse_validate.js'], ['Check supplier', 'supplier_check.js'], ['Approval request', 'approval.js'], ['Read decision', 'approval.js']])
-    assert.ok(node(n).includes(src(f)), n);
+  const src = (dir, f) => fs.readFileSync(path.join(root, flat ? 'js' : dir + '/js', f), 'utf8').replace(/^if \(typeof module.*$/gm, '').trim();
+  const ask = wf('ask/ask-your-invoices.json', 'template_ask.json');
+  const has = (w, n, dir, f) => assert.ok(w.nodes.find(x => x.name === n).parameters.jsCode.includes(src(dir, f)), n + ' / ' + f);
+  for (const [n, f] of [['Split attachments', 'attachments.js'], ['Split attachments', 'extract_xml.js'], ['Find e-invoice XML', 'extract_xml.js'], ['Parse & check', 'parse_validate.js'],
+    ['Parse & check', 'render_pdf.js'], ['Parse & check', 'messages.js'], ['Check supplier', 'supplier_check.js'], ['Check supplier', 'messages.js'], ['Approval request', 'approval.js'], ['Read decision', 'approval.js']]) has(incoming, n, 'incoming', f);
+  has(outgoing, 'Build XRechnung', 'outgoing', 'build_xrechnung.js');
+  has(ask, 'Compute answer', 'ask', 'ask_invoices.js');
 });

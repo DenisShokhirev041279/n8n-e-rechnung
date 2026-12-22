@@ -79,6 +79,17 @@ function collectIbans(accountNodes, texts, debitNodes) {
 }
 const splitIbans = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
 
+// CII accounts can carry a non-IBAN number (ProprietaryID). It is kept as "ACCT:<number>" and compared with the
+// supplier history too — unless it only repeats the end of the IBAN next to it (old German account number).
+function ciiAccounts(set) {
+  return all(set, 'SpecifiedTradeSettlementPaymentMeans/PayeePartyCreditorFinancialAccount').flatMap(acc => {
+    const ibans = all(acc, 'IBANID').filter(n => oneLine(n.text));
+    const local = all(acc, 'ProprietaryID').map(n => oneLine(n.text).replace(/[,\s]+/g, '')).filter(Boolean)
+      .filter(id => !ibans.some(n => n.text.replace(/\s+/g, '').toUpperCase().endsWith(id.toUpperCase())));
+    return [...ibans, ...local.map(id => ({ text: ibanValid(id) ? id : 'ACCT:' + id }))];
+  });
+}
+
 function normalizeCII(doc) {
   const v1 = doc.name === 'CrossIndustryDocument' || !!one(doc, 'HeaderExchangedDocument'); // incl. 2014 ZUGFeRD drafts with <Invoice> root
   const hdr = one(doc, v1 ? 'HeaderExchangedDocument' : 'ExchangedDocument');
@@ -116,7 +127,7 @@ function normalizeCII(doc) {
     orderReference: txt(agr, 'BuyerOrderReferencedDocument/IssuerAssignedID'),
     seller: party(one(agr, 'SellerTradeParty')),
     buyer: party(one(agr, 'BuyerTradeParty')),
-    iban: collectIbans(all(set, 'SpecifiedTradeSettlementPaymentMeans/PayeePartyCreditorFinancialAccount/IBANID'),
+    iban: collectIbans(ciiAccounts(set),
       [...all(set, 'SpecifiedTradePaymentTerms/Description'), ...all(set, 'SpecifiedTradeSettlementPaymentMeans/Information'), ...all(hdr, 'IncludedNote/Content')].map(n => n.text),
       all(set, 'SpecifiedTradeSettlementPaymentMeans/PayerPartyDebtorFinancialAccount/IBANID')),
     totals: {
@@ -272,8 +283,9 @@ function checkInvoice(inv, today = new Date().toISOString().slice(0, 10)) {
   if (inv.seller?.vatId?.startsWith('DE') && !/^DE\d{9}$/.test(inv.seller.vatId.replace(/\s+/g, '')))
     warnings.push(`German VAT ID must be DE + 9 digits: ${inv.seller.vatId}`);
   const ibans = splitIbans(inv.iban);
-  for (const i of ibans) if (!ibanValid(i)) problems.push(`IBAN checksum invalid: ${i}`);
-  if (ibans.length > 1) warnings.push(`This invoice names ${ibans.length} bank accounts: ${ibans.join(', ')}`);
+  for (const i of ibans) if (i.startsWith('ACCT:')) warnings.push(`Bank account without IBAN: ${i.slice(5)}`);
+  else if (!ibanValid(i)) problems.push(`IBAN checksum invalid: ${i}`);
+  if (ibans.length > 1) warnings.push(`This invoice names ${ibans.length} bank accounts: ${ibans.map(i => i.replace(/^ACCT:/, '')).join(', ')}`);
   if (inv.typeCode === '381') warnings.push('Credit note (type 381)');
   if (inv.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(inv.dueDate) && inv.dueDate < today) warnings.push(`Due date ${inv.dueDate} has passed`);
 

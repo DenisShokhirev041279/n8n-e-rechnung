@@ -153,7 +153,7 @@ function renderInvoicePdf(inv, opts = {}) {
     for (const l of lines) for (const w of wrap(l, RIGHT - M, 9)) { need(11); text(w, M, y); y -= 11; }
     y -= 8;
   };
-  block(L.payment, [inv.iban && `${L.iban} ${inv.iban}`, inv.paymentTerms && `${L.terms}: ${inv.paymentTerms}`]);
+  block(L.payment, [inv.iban && `${L.iban} ${inv.iban.replace(/ACCT:/g, '')}`, inv.paymentTerms && `${L.terms}: ${inv.paymentTerms}`]);
 
   pages.push(ops);
 

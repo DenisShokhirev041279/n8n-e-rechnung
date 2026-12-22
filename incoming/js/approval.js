@@ -5,13 +5,13 @@ const T = {
   de: {
     subject: (r) => `Freigabe: Rechnung ${r.invoiceNumber || '?'} von ${r.sellerName || '?'}`,
     intro: 'Bitte Rechnung freigeben:',
-    seller: 'Lieferant', invoice: 'Rechnung', from: 'vom', due: 'fällig', amount: 'Betrag', notes: 'Hinweise',
+    seller: 'Lieferant', invoice: 'Rechnung', from: 'vom', due: 'fällig', amount: 'Betrag', notes: 'Hinweise', account: 'Konto (keine IBAN)',
     payable: 'Zahlbetrag (weicht vom Rechnungsbetrag ab!)',
   },
   en: {
     subject: (r) => `Approve invoice ${r.invoiceNumber || '?'} from ${r.sellerName || '?'}`,
     intro: 'Please approve this invoice:',
-    seller: 'Supplier', invoice: 'Invoice', from: 'from', due: 'due', amount: 'Amount', notes: 'Notes',
+    seller: 'Supplier', invoice: 'Invoice', from: 'from', due: 'due', amount: 'Amount', notes: 'Notes', account: 'Account (not an IBAN)',
     payable: 'Amount to pay (differs from the invoice total!)',
   },
 };
@@ -48,7 +48,10 @@ function approvalRequest(row, lang = 'de', channel = 'email') {
   const due = Number(r.amountDue), gross = Number(r.grossAmount);
   if (r.amountDue !== null && r.amountDue !== undefined && r.amountDue !== '' && !isNaN(due) && Math.abs(due - gross) > 0.005)
     lines.push(`${t.payable}: ${money(due, r.currency, lang)}`);
-  for (const i of r.iban.split(',').filter(x => x.trim())) lines.push(`IBAN: ${spacedIban(i)}`);
+  for (const i of r.iban.split(',').filter(x => x.trim())) {
+    const local = i.trim().match(/^ACCT:(.*)$/);
+    lines.push(local ? `${t.account}: ${local[1]}` : `IBAN: ${spacedIban(i)}`);
+  }
   if (r.warnings) lines.push('', `${t.notes}:`, ...String(r.warnings).split('\n').map(w => '• ' + plain(oneLine(w), channel)));
   return { subject: t.subject(r), text: lines.join('\n') };
 }

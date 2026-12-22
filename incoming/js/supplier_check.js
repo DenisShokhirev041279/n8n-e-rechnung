@@ -17,8 +17,8 @@ const mailDomain = s => {
   return m ? m[1].toLowerCase() : '';
 };
 const shortIban = s => {
-  const n = norm(s);
-  return n.length > 8 ? n.slice(0, 4) + ' … ' + n.slice(-4) : n;
+  const n = norm(s).replace(/^ACCT:/, '');
+  return n.length > 12 ? n.slice(0, 4) + ' … ' + n.slice(-4) : n;
 };
 
 // history: rows already in the table; invoices: new rows (not yet saved), in arrival order.
