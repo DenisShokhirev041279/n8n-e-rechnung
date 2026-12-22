@@ -65,7 +65,34 @@ test('CII: an account number that is not an IBAN is compared too', () => {
   assert.equal(check(localOnly('9988776655'), past('ACCT:9988776655')).status, 'ok');
   assert.equal(check(localOnly(NEW)).status, 'check');
 });
-test('CII: the old account number inside a known IBAN is no alarm', () => assert.equal(check(withLocal([KNOWN], '532013000')).status, 'ok'));
+test('CII: only the complete German account number counts as the same account as the IBAN', () => {
+  for (const same of ['532013000', '0532013000', '0532 013 000']) {
+    const r = check(withLocal([KNOWN], same));
+    assert.deepEqual([r.status, r.iban], ['ok', KNOWN]);
+  }
+  for (const other of ['0', '3000', '32013000', '370400440532013000']) {
+    const r = check(withLocal([KNOWN], other));
+    assert.equal(r.status, 'check', other);
+    assert.ok(approvalRequest(r).text.includes('Konto (keine IBAN): ' + other), other);
+  }
+  const r = check(withLocal([NEW], '98765432'), past(NEW));   // no German IBAN: nothing is assumed
+  assert.equal(r.status, 'check');
+});
+test('policy: first invoice of a supplier gets a note, a first account of a known supplier goes to a person', () => {
+  const { localize } = js('incoming', 'messages.js');
+  for (const xml of [ubl({}), localOnly('9988776655')]) {
+    const first = check(xml, []);
+    assert.equal(first.status, 'ok');
+    assert.match(first.warnings, /First invoice from this supplier/);
+    const later = check(xml, past(''));
+    assert.equal(later.status, 'check');
+    assert.match(later.problems, /no confirmed bank account/);
+    assert.match(localize(later.problems, 'de'), /^Bankverbindung geändert: .*kein bestätigtes Konto/);
+    // an unconfirmed alarm does not make the account known; a confirmation does
+    assert.equal(check(xml, [...past(''), later]).status, 'check');
+    assert.equal(check(xml, [...past(''), { ...later, ibanConfirmed: 'yes' }]).status, 'ok');
+  }
+});
 test('a VAT ID in the note is not mistaken for an IBAN', () => {
   assert.equal(row(ubl({ note: 'USt-IdNr. DE123456789 Amtsgericht Freiburg HRB 12345678901234567890' })).iban, KNOWN);
 });

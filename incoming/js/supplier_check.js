@@ -34,7 +34,7 @@ function checkSuppliers(invoices, history) {
       return out;
     }
     const earlier = seen.filter(r => sameSupplier(r, inv));
-    if (!earlier.length) {
+    if (!earlier.length) {   // nothing to compare with: a note, not a stop (see the limits in SECURITY.md)
       warnings.push('First invoice from this supplier — check the bank details once before paying');
     } else {
       // An IBAN counts as known only if it came in without a bank-change alarm, or a person confirmed it.
@@ -47,7 +47,8 @@ function checkSuppliers(invoices, history) {
         warnings.push(`VAT ID / tax number ${inv.sellerVatId || '(none)'} differs from earlier invoices of this supplier (${[...ids].join(', ')})`);
       }
       if (ibans.length && !known.size) {
-        warnings.push('First IBAN from this supplier — check the bank details once before paying');
+        problems.unshift(`${CHANGED}: this supplier had no confirmed bank account on earlier invoices, now ${ibans.map(shortIban).join(', ')}. ` +
+          'Confirm by phone on a number you already know — not one from this invoice or email.');
       } else if (unknown.length) {
         const last = trusted[trusted.length - 1];
         out.previousIban = ibanList(last.iban).join(', ');

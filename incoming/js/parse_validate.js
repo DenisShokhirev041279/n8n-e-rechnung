@@ -80,12 +80,14 @@ function collectIbans(accountNodes, texts, debitNodes) {
 const splitIbans = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
 
 // CII accounts can carry a non-IBAN number (ProprietaryID). It is kept as "ACCT:<number>" and compared with the
-// supplier history too — unless it only repeats the end of the IBAN next to it (old German account number).
+// supplier history too — unless it is the complete account number of the German IBAN next to it.
+// German IBAN: DE + 2 check digits + 8-digit bank code + 10-digit account number, padded with zeros on the left.
+const sameGermanAccount = (iban, id) => /^DE\d{20}$/.test(iban) && ibanValid(iban) && /^\d{1,10}$/.test(id) && id.padStart(10, '0') === iban.slice(12);
 function ciiAccounts(set) {
   return all(set, 'SpecifiedTradeSettlementPaymentMeans/PayeePartyCreditorFinancialAccount').flatMap(acc => {
     const ibans = all(acc, 'IBANID').filter(n => oneLine(n.text));
     const local = all(acc, 'ProprietaryID').map(n => oneLine(n.text).replace(/[,\s]+/g, '')).filter(Boolean)
-      .filter(id => !ibans.some(n => n.text.replace(/\s+/g, '').toUpperCase().endsWith(id.toUpperCase())));
+      .filter(id => !ibans.some(n => sameGermanAccount(n.text.replace(/\s+/g, '').toUpperCase(), id)));
     return [...ibans, ...local.map(id => ({ text: ibanValid(id) ? id : 'ACCT:' + id }))];
   });
 }
