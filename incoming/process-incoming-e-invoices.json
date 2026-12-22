@@ -48,7 +48,7 @@
   },
   {
    "parameters": {
-    "content": "## Read and check the e-invoice\nExtracts the XML from ZUGFeRD PDFs, reads CII and UBL, checks sums, VAT, IBAN and mandatory fiel",
+    "content": "## Read and check the e-invoice\nExtracts the XML from ZUGFeRD PDFs, reads CII and UBL, checks sums, VAT, IBAN and mandatory fields.",
     "width": 1180,
     "height": 284,
     "color": 7
