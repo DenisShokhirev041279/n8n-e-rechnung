@@ -26,8 +26,16 @@ function spacedIban(s) {
   return String(s || '').replace(/\s+/g, '').toUpperCase().replace(/(.{4})/g, '$1 ').trim();
 }
 
+// Supplier data is untrusted: one field stays one line, and in Telegram (the node sends Markdown)
+// it cannot become a link or break the message.
+const oneLine = s => String(s ?? '').replace(/[\p{Cc}\p{Cf}\u2028\u2029\s]+/gu, ' ').trim();
+const plain = (s, channel) => channel === 'telegram' ? s.replace(/[_*`\[]/g, '\\$&') : s;
+
 // r: a stored invoice row. Returns { subject, text } — plain text works in all three channels.
-function approvalRequest(r, lang = 'de') {
+function approvalRequest(row, lang = 'de', channel = 'email') {
+  const r = { ...row };
+  for (const k of ['sellerName', 'sellerVatId', 'invoiceNumber', 'invoiceDate', 'dueDate', 'currency', 'iban'])
+    r[k] = plain(oneLine(row[k]), channel);
   const t = T[lang] || T.de;
   const lines = [
     t.intro,
@@ -40,8 +48,8 @@ function approvalRequest(r, lang = 'de') {
   const due = Number(r.amountDue), gross = Number(r.grossAmount);
   if (r.amountDue !== null && r.amountDue !== undefined && r.amountDue !== '' && !isNaN(due) && Math.abs(due - gross) > 0.005)
     lines.push(`${t.payable}: ${money(due, r.currency, lang)}`);
-  if (r.iban) lines.push(`IBAN: ${spacedIban(r.iban)}`);
-  if (r.warnings) lines.push('', `${t.notes}:`, ...String(r.warnings).split('\n').map(w => '• ' + w));
+  for (const i of r.iban.split(',').filter(x => x.trim())) lines.push(`IBAN: ${spacedIban(i)}`);
+  if (r.warnings) lines.push('', `${t.notes}:`, ...String(r.warnings).split('\n').map(w => '• ' + plain(oneLine(w), channel)));
   return { subject: t.subject(r), text: lines.join('\n') };
 }
 

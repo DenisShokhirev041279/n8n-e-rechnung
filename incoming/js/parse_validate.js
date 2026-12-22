@@ -8,24 +8,39 @@ function parseXml(xml) {
   const ent = s => s.replace(/&(lt|gt|amp|quot|apos|#\d+|#x[0-9a-f]+);/gi, (m, e) =>
     e[0] === '#' ? String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10))
       : { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }[e.toLowerCase()]);
-  const re = /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE[^>]*>|<(\/?)([\w.:-]+)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|([^<]+)/g;
-  let m;
-  while ((m = re.exec(xml))) {
+  // Comments, CDATA and processing instructions are skipped with indexOf: an unclosed one stops the parser
+  // at once instead of being searched for again and again (a small crafted file could block the workflow).
+  const SPECIAL = [['<![CDATA[', ']]>'], ['<!--', '-->'], ['<?', '?>'], ['<!DOCTYPE', '>']];
+  const re = /<(\/?)([\w.:-]+)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|([^<]+)/y;
+  let pos = 0;
+  while (pos < xml.length) {
     const top = stack[stack.length - 1];
-    if (m[1] !== undefined) top.text += m[1];
-    else if (m[6] !== undefined) top.text += ent(m[6]);
-    else if (m[3]) {
-      const name = m[3].replace(/^[\w.-]+:/, '');
-      if (m[2]) {
+    const special = xml[pos] === '<' && SPECIAL.find(([open]) => xml.startsWith(open, pos));
+    if (special) {
+      const [open, close] = special;
+      const end = xml.indexOf(close, pos + open.length);
+      if (end < 0) throw new Error(`malformed XML: ${open} is not closed`);
+      if (open === '<![CDATA[') top.text += xml.slice(pos + open.length, end);
+      pos = end + close.length;
+      continue;
+    }
+    re.lastIndex = pos;
+    const m = re.exec(xml);
+    if (!m) { pos += 1; continue; }
+    pos = re.lastIndex;
+    if (m[5] !== undefined) top.text += ent(m[5]);
+    else {
+      const name = m[2].replace(/^[\w.-]+:/, '');
+      if (m[1]) {
         if (stack.length < 2 || top.name !== name) throw new Error(`malformed XML: </${name}> does not close <${top.name}>`);
         stack.pop();
         continue;
       }
       const attrs = {};
-      m[4].replace(/([\w.:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g, (_, k, a, b) => { attrs[k.replace(/^[\w.-]+:/, '')] = ent(a ?? b); });
+      m[3].replace(/([\w.:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g, (_, k, a, b) => { attrs[k.replace(/^[\w.-]+:/, '')] = ent(a ?? b); });
       const node = { name, attrs, children: [], text: '' };
       top.children.push(node);
-      if (!m[5]) stack.push(node);
+      if (!m[4]) stack.push(node);
     }
   }
   return root.children[0];
@@ -37,9 +52,32 @@ const all = (node, path) => path.split('/').reduce((nodes, step) => {
   return nodes.flatMap(n => n.children.filter(c => names.includes(c.name)));
 }, node ? [node] : []);
 const one = (node, path) => all(node, path)[0];
-const txt = (node, path) => { const n = path ? one(node, path) : node; return n ? n.text.trim() : ''; };
+// One field = one line. Line breaks and invisible characters inside a field could fake extra lines
+// (e.g. "IBAN checked by accounting") in the mails and in the approval request.
+const oneLine = s => String(s ?? '').replace(/[\p{Cc}\p{Cf}\u2028\u2029\s]+/gu, ' ').trim();
+const txt = (node, path) => { const n = path ? one(node, path) : node; return n ? oneLine(n.text) : ''; };
 const num = (node, path) => { const t = txt(node, path); return t === '' ? null : Number(t); };
 const cdate = s => /^\d{8}$/.test(s) ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : s;
+
+// Every bank account the invoice offers for payment — not only the first one. Valid IBANs written into the
+// payment terms or notes count too. A person or an accounting tool may pay to any of them.
+const IBAN_IN_TEXT = /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}/g;
+const IBAN_LENGTH = { AT: 20, BE: 16, BG: 22, CH: 21, CY: 28, CZ: 24, DE: 22, DK: 18, EE: 20, ES: 24, FI: 18, FR: 27, GB: 22, GR: 27,
+  HR: 21, HU: 28, IE: 22, IT: 27, LI: 21, LT: 20, LU: 20, LV: 21, MT: 31, NL: 18, NO: 15, PL: 28, PT: 25, RO: 24, SE: 24, SI: 19, SK: 24 };
+// debitNodes: the buyer's own account in a SEPA direct debit — not a payee, so its mention in a note is no alarm.
+function collectIbans(accountNodes, texts, debitNodes) {
+  const found = accountNodes.map(n => oneLine(n.text)).filter(Boolean);
+  const own = found.length ? [] : debitNodes.map(n => n.text.replace(/\s+/g, '').toUpperCase());
+  for (const t of texts) for (const hit of oneLine(t).toUpperCase().match(IBAN_IN_TEXT) || []) {
+    // The match may run into the next word: cut it to the length used in that country.
+    const s = hit.replace(/ /g, '').slice(0, IBAN_LENGTH[hit.slice(0, 2)] || 0);
+    const digitsOnly = /^(AT|DE|DK|ES|FI|PL|SE)/.test(s);
+    if (s.length === IBAN_LENGTH[s.slice(0, 2)] && (!digitsOnly || /^..\d+$/.test(s)) && ibanValid(s) && !own.includes(s)) found.push(s);
+  }
+  const seen = new Set();
+  return found.filter(i => { const k = i.replace(/\s+/g, '').toUpperCase(); return seen.has(k) ? false : seen.add(k); }).join(', ');
+}
+const splitIbans = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
 
 function normalizeCII(doc) {
   const v1 = doc.name === 'CrossIndustryDocument' || !!one(doc, 'HeaderExchangedDocument'); // incl. 2014 ZUGFeRD drafts with <Invoice> root
@@ -78,7 +116,9 @@ function normalizeCII(doc) {
     orderReference: txt(agr, 'BuyerOrderReferencedDocument/IssuerAssignedID'),
     seller: party(one(agr, 'SellerTradeParty')),
     buyer: party(one(agr, 'BuyerTradeParty')),
-    iban: txt(set, 'SpecifiedTradeSettlementPaymentMeans/PayeePartyCreditorFinancialAccount/IBANID'),
+    iban: collectIbans(all(set, 'SpecifiedTradeSettlementPaymentMeans/PayeePartyCreditorFinancialAccount/IBANID'),
+      [...all(set, 'SpecifiedTradePaymentTerms/Description'), ...all(set, 'SpecifiedTradeSettlementPaymentMeans/Information'), ...all(hdr, 'IncludedNote/Content')].map(n => n.text),
+      all(set, 'SpecifiedTradeSettlementPaymentMeans/PayerPartyDebtorFinancialAccount/IBANID')),
     totals: {
       lineTotal: num(sum, 'LineTotalAmount'),
       allowances: num(sum, 'AllowanceTotalAmount') || 0,
@@ -138,7 +178,9 @@ function normalizeUBL(doc) {
     orderReference: txt(doc, 'OrderReference/ID'),
     seller: party(one(doc, 'AccountingSupplierParty/Party')),
     buyer: party(one(doc, 'AccountingCustomerParty/Party')),
-    iban: txt(doc, 'PaymentMeans/PayeeFinancialAccount/ID'),
+    iban: collectIbans(all(doc, 'PaymentMeans/PayeeFinancialAccount/ID'),
+      [...all(doc, 'PaymentTerms/Note'), ...all(doc, 'PaymentMeans/InstructionNote'), ...all(doc, 'Note')].map(n => n.text),
+      all(doc, 'PaymentMeans/PaymentMandate/PayerFinancialAccount/ID')),
     totals: {
       lineTotal: num(sum, 'LineExtensionAmount'),
       allowances: num(sum, 'AllowanceTotalAmount') || 0,
@@ -229,7 +271,9 @@ function checkInvoice(inv, today = new Date().toISOString().slice(0, 10)) {
     warnings.push(`Seller VAT ID looks malformed: ${inv.seller.vatId}`);
   if (inv.seller?.vatId?.startsWith('DE') && !/^DE\d{9}$/.test(inv.seller.vatId.replace(/\s+/g, '')))
     warnings.push(`German VAT ID must be DE + 9 digits: ${inv.seller.vatId}`);
-  if (inv.iban && !ibanValid(inv.iban)) problems.push(`IBAN checksum invalid: ${inv.iban}`);
+  const ibans = splitIbans(inv.iban);
+  for (const i of ibans) if (!ibanValid(i)) problems.push(`IBAN checksum invalid: ${i}`);
+  if (ibans.length > 1) warnings.push(`This invoice names ${ibans.length} bank accounts: ${ibans.join(', ')}`);
   if (inv.typeCode === '381') warnings.push('Credit note (type 381)');
   if (inv.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(inv.dueDate) && inv.dueDate < today) warnings.push(`Due date ${inv.dueDate} has passed`);
 

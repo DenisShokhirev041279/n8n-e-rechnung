@@ -110,14 +110,22 @@ const inflateZlib = buf => inflateRaw(buf.subarray(2));
 function extractEmbeddedXml(pdf) {
   const text = pdf.toString('latin1');
   const found = [];
-  const re = /<<((?:(?!>>\s*stream)[\s\S]){0,2000})>>\s*stream\r?\n/g;
-  let m;
+  // Walk from "stream" to "stream" and look back for its dictionary: linear, also for crafted files.
+  const re = /stream\r?\n/g;
+  let m, from = 0;
   while ((m = re.exec(text))) {
-    const dict = m[1];
+    let close = m.index;
+    while (close > from && /\s/.test(text[close - 1])) close--;
+    if (text.slice(close - 2, close) !== '>>') continue;
+    const area = text.slice(Math.max(from, close - 2004), close - 2);
+    from = re.lastIndex;
+    const open = area.indexOf('<<');
+    if (open < 0) continue;
+    const dict = area.slice(open + 2);
     if (!/\/Type\s*\/EmbeddedFile\b/.test(dict) && !/\/Subtype\s*\/(text#2Fxml|application#2Fxml)/.test(dict)) continue;
     const start = m.index + m[0].length;
     const end = text.indexOf('endstream', start);
-    if (end < 0) continue;
+    if (end < 0) break;
     let raw = pdf.subarray(start, end);
     let data;
     try {

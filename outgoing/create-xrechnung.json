@@ -115,7 +115,8 @@
       }
      ]
     },
-    "options": {}
+    "options": {},
+    "authentication": "basicAuth"
    },
    "name": "Invoice form",
    "type": "n8n-nodes-base.formTrigger",
@@ -130,7 +131,8 @@
    "parameters": {
     "httpMethod": "POST",
     "path": "xrechnung",
-    "options": {}
+    "options": {},
+    "authentication": "headerAuth"
    },
    "name": "Invoice webhook (JSON)",
    "type": "n8n-nodes-base.webhook",

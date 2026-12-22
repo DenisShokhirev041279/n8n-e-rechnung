@@ -19,6 +19,8 @@ const DE = [
   [/^Seller VAT ID looks malformed: (.*)$/, 'USt-IdNr. des Lieferanten sieht fehlerhaft aus: $1'],
   [/^German VAT ID must be DE \+ 9 digits: (.*)$/, 'Deutsche USt-IdNr. muss DE + 9 Ziffern haben: $1'],
   [/^IBAN checksum invalid: (.*)$/, 'IBAN-Prüfsumme ungültig: $1'],
+  [/^This invoice names (\d+) bank accounts: (.+)$/, 'Diese Rechnung nennt $1 Bankverbindungen: $2'],
+  [/^This PDF contains (\d+) embedded e-invoices, only the first one was read — please compare them$/, 'Dieses PDF enthält $1 eingebettete E-Rechnungen, nur die erste wurde gelesen – bitte vergleichen'],
   [/^Credit note \(type 381\)$/, 'Gutschrift (Typ 381)'],
   [/^Due date (\S+) has passed$/, 'Fälligkeit $1 ist überschritten'],
   [/^Allowances, charges and prepaid amounts must not be negative$/, 'Nachlässe, Zuschläge und Anzahlungen dürfen nicht negativ sein'],

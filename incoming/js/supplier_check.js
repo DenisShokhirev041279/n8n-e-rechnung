@@ -5,6 +5,8 @@ const CHANGED = 'Bank details changed';
 // the stored text may already be translated (messages.js), so recognise both languages
 const wasAlarm = r => /Bank details changed|Bankverbindung geändert/.test(String(r.problems || ''));
 const norm = s => String(s || '').replace(/\s+/g, '').toUpperCase();
+// One invoice can name several bank accounts: they are stored as "IBAN, IBAN".
+const ibanList = s => String(s || '').split(',').map(norm).filter(Boolean);
 const supplierKey = r => norm(r.sellerVatId) || norm(r.sellerName);
 // Same supplier if the VAT ID / tax number OR the name matches — a fake that drops the VAT ID must not look new.
 const sameSupplier = (a, b) =>
@@ -36,20 +38,21 @@ function checkSuppliers(invoices, history) {
       warnings.push('First invoice from this supplier — check the bank details once before paying');
     } else {
       // An IBAN counts as known only if it came in without a bank-change alarm, or a person confirmed it.
-      const trusted = earlier.filter(r => norm(r.iban) && (!wasAlarm(r) || r.ibanConfirmed === 'yes'));
-      const known = new Set(trusted.map(r => norm(r.iban)));
-      const iban = norm(inv.iban);
+      const trusted = earlier.filter(r => ibanList(r.iban).length && (!wasAlarm(r) || r.ibanConfirmed === 'yes'));
+      const known = new Set(trusted.flatMap(r => ibanList(r.iban)));
+      const ibans = ibanList(inv.iban);
+      const unknown = ibans.filter(i => !known.has(i));   // every account has to be known, not only the first
       const ids = new Set(earlier.map(r => norm(r.sellerVatId)).filter(Boolean));
       if (ids.size && !ids.has(norm(inv.sellerVatId))) {
         warnings.push(`VAT ID / tax number ${inv.sellerVatId || '(none)'} differs from earlier invoices of this supplier (${[...ids].join(', ')})`);
       }
-      if (iban && !known.size) {
+      if (ibans.length && !known.size) {
         warnings.push('First IBAN from this supplier — check the bank details once before paying');
-      } else if (iban && !known.has(iban)) {
+      } else if (unknown.length) {
         const last = trusted[trusted.length - 1];
-        out.previousIban = norm(last.iban);
-        problems.unshift(`${CHANGED}: IBAN ${shortIban(iban)} was never used by this supplier before ` +
-          `(last: ${shortIban(last.iban)} on invoice ${last.invoiceNumber || '?'}). ` +
+        out.previousIban = ibanList(last.iban).join(', ');
+        problems.unshift(`${CHANGED}: IBAN ${unknown.map(shortIban).join(', ')} was never used by this supplier before ` +
+          `(last: ${ibanList(last.iban).map(shortIban).join(', ')} on invoice ${last.invoiceNumber || '?'}). ` +
           'Confirm by phone on a number you already know — not one from this invoice or email.');
       }
       const domains = new Set(earlier.map(r => mailDomain(r.emailFrom)).filter(Boolean));

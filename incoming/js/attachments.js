@@ -12,15 +12,25 @@ function sniffKind(buf, name, mime) {
 }
 
 // ZIP via the central directory (sizes are reliable there even with data descriptors).
-function unzip(buf) {
+// budget is shared by all archives of one mail, nested ones included — otherwise a 1 KB file unpacks to gigabytes.
+const UNZIP_MAX = 60 * 1024 * 1024, UNZIP_FILES = 500;
+const newBudget = () => ({ bytes: UNZIP_MAX, files: UNZIP_FILES });
+const cleanName = s => String(s || '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').trim();
+
+function unzip(buf, budget = newBudget()) {
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
   }
   if (eocd < 0) throw new Error('ZIP: end of central directory not found');
   const count = buf.readUInt16LE(eocd + 10);
-  if (count > 500) throw new Error('ZIP: more than 500 files');
-  let total = 0;
+  budget.files -= count;
+  if (budget.files < 0) throw new Error('ZIP: more than 500 files');
+  const spend = data => {
+    budget.bytes -= data.length;
+    if (budget.bytes < 0) throw new Error('ZIP: unpacked size larger than 60 MB');
+    return data;
+  };
   let p = buf.readUInt32LE(eocd + 16);
   const files = [];
   for (let n = 0; n < count; n++) {
@@ -29,34 +39,31 @@ function unzip(buf) {
     const csize = buf.readUInt32LE(p + 20), nameLen = buf.readUInt16LE(p + 28);
     const extraLen = buf.readUInt16LE(p + 30), commentLen = buf.readUInt16LE(p + 32);
     const local = buf.readUInt32LE(p + 42);
-    const name = buf.subarray(p + 46, p + 46 + nameLen).toString(flags & 0x800 ? 'utf8' : 'latin1');
+    const name = cleanName(buf.subarray(p + 46, p + 46 + nameLen).toString(flags & 0x800 ? 'utf8' : 'latin1'));
     p += 46 + nameLen + extraLen + commentLen;
     if (name.endsWith('/')) continue;
     const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
     const raw = buf.subarray(start, start + csize);
     if (flags & 1) { files.push({ name, error: 'encrypted' }); continue; }
-    if (method === 0) files.push({ name, data: raw });
-    else if (method === 8) {
-      const data = inflateRaw(raw);
-      total += data.length;
-      if (total > 60 * 1024 * 1024) throw new Error('ZIP: unpacked size larger than 60 MB');
-      files.push({ name, data });
-    }
+    if (budget.bytes <= 0) throw new Error('ZIP: unpacked size larger than 60 MB');
+    if (method === 0) files.push({ name, data: spend(raw) });
+    else if (method === 8) files.push({ name, data: spend(inflateRaw(raw)) });
     else files.push({ name, error: 'compression method ' + method });
   }
   return files;
 }
 
 // entries: [{ name, mime, buf }] → { files: [{ name, buf, kind }], skipped: ['name (reason)'] }
-function pickInvoiceFiles(entries, depth = 0) {
+function pickInvoiceFiles(entries, depth = 0, budget = newBudget()) {
   const files = [], skipped = [];
-  for (const e of entries) {
+  for (const entry of entries) {
+    const e = { ...entry, name: cleanName(entry.name) };
     const kind = sniffKind(e.buf, e.name, e.mime);
     if (kind === 'zip' && depth < 2) {
       try {
-        const inner = unzip(e.buf);
+        const inner = unzip(e.buf, budget);
         inner.filter(f => f.error).forEach(f => skipped.push(`${e.name}/${f.name} (${f.error})`));
-        const r = pickInvoiceFiles(inner.filter(f => f.data).map(f => ({ name: f.name, mime: '', buf: f.data })), depth + 1);
+        const r = pickInvoiceFiles(inner.filter(f => f.data).map(f => ({ name: f.name, mime: '', buf: f.data })), depth + 1, budget);
         r.files.forEach(f => files.push({ ...f, name: f.name.split('/').pop(), fromZip: e.name }));
         r.skipped.forEach(s => skipped.push(`${e.name}/${s}`));
       } catch (err) {
